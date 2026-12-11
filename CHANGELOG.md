@@ -15,7 +15,17 @@ what broke and why. This file is the summary a reader wants first.
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+- Dashboard dependencies updated to clear current advisories:
+  `react-router-dom` 7.18.7, `vite` 8.4.2, `vitest` 4.1.12. `npm audit`
+  reports 0 vulnerabilities
+- Python dependencies pinned to exact versions, transitive ones included,
+  in both requirements files (S-4)
+
+### Fixed
+- The MCP container's requirements now include `service_identity`, which
+  the TLS hostname check imports; a fresh image build failed at import
+  without it
 
 ## [1.0.0] — 2026-08-17
 

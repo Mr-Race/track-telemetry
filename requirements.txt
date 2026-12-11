@@ -1,20 +1,34 @@
-azure-functions
-azure-identity
-azure-storage-blob
-python-tds
-PyJWT[crypto]
-# pytds's TLS hostname check used to call X509.get_extension(), removed
-# in pyOpenSSL 26.2 - ingest/_pytds_tls_compat.py monkeypatches that
-# check to use `cryptography` directly instead, so pyOpenSSL/cryptography
-# are free to float and pick up the GHSA-537c-gmf6-5ccf fix
-# (cryptography>=48.0.1). See docs/specs/security-review.md finding #3
-# for the live-incident this pin previously caused.
-pyOpenSSL>=26.2
-cryptography>=48.0.1
-certifi
+# GENERATED - do not edit by hand. Edit requirements.in and regenerate:
+#
+#   uv pip compile requirements.in -o requirements.txt \
+#     --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
+#     --no-header --annotation-style line
+#
+# Every package, transitive ones included, is pinned to an exact version
+# so two deploys of the same commit install the same code (engineering
+# review finding #7 / S-4). Pinned for Python 3.12 on Linux, which is
+# what Azure Functions and the MCP container run.
 
-# RFC 6125 certificate hostname verification, used by
-# ingest/_pytds_tls_compat.py in place of a hand-rolled matcher.
-# Audited, and the implementation the pyOpenSSL ecosystem standardised
-# on - see ADR-013 for why this is not something to write ourselves.
-service_identity>=24.2.0
+attrs==26.1.0             # via service-identity
+azure-core==1.41.0        # via azure-identity, azure-storage-blob
+azure-functions==1.26.0   # via -r requirements.in
+azure-identity==1.27.1    # via -r requirements.in
+azure-storage-blob==12.31.1  # via -r requirements.in
+certifi==2026.11.20       # via requests, -r requirements.in
+cffi==2.1.1               # via cryptography
+charset-normalizer==3.5.3  # via requests
+cryptography==51.0.1      # via azure-identity, azure-storage-blob, msal, pyjwt, pyopenssl, service-identity, -r requirements.in
+idna==3.22                # via requests
+isodate==0.7.2            # via azure-storage-blob
+markupsafe==3.0.4         # via werkzeug
+msal==1.40.0              # via azure-identity, msal-extensions
+msal-extensions==1.3.1    # via azure-identity
+pycparser==3.12           # via cffi
+pyjwt==2.15.1             # via msal, -r requirements.in
+pyopenssl==26.5.1         # via -r requirements.in
+python-tds==1.17.1        # via -r requirements.in
+requests==2.34.2          # via azure-core, msal
+service-identity==26.1.0  # via -r requirements.in
+typing-extensions==4.16.0  # via azure-core, azure-identity, azure-storage-blob, pyopenssl
+urllib3==2.8.0            # via requests
+werkzeug==3.1.9           # via azure-functions

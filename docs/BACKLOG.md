@@ -141,7 +141,11 @@ of that check passed against an error page and proved nothing.
 
 **Security:** tracked in `.local/security-findings.md` (gitignored —
 this repo is public) as S-1..S-4, with their own residual-gap notes.
-S-1..S-3 are fixed and deployed; S-4 (unpinned Python deps) is open.
+S-1..S-3 are fixed and deployed. S-4 (unpinned Python deps) is pinned
+as of 2026-12-11 (see Done) and stays open until that is deployed and
+verified. The pins have no scheduled bump: Dependabot security updates
+cover known CVEs, but routine version drift needs a periodic
+`uv pip compile --upgrade` by hand.
 
 **Environment gotchas that cost time — check here first:**
 - `az monitor` fails to load on this CLI version; use `az rest` against
@@ -467,6 +471,31 @@ identity-level scope; design as one coherent release.
       phone.
 
 ## Done
+- [x] 2026-12-11 — **Dependency updates: dashboard advisories cleared,
+      Python fully pinned (S-4, #13).** Dashboard: `react-router-dom`
+      7.18.2 -> 7.18.7, `vite` 8.1.5 -> 8.4.2, `vitest` 4.1.10 -> 4.1.12,
+      plus `npm audit fix` for transitive `source-map-js` (1.3.0).
+      `npm audit` went from 6 findings (3 high, 3 moderate) to 0.
+      Supersedes the open Dependabot PRs #37-#40, which touch the same
+      lockfile. Lockfile regenerated with npm 11 to keep its format;
+      npm 10 strips the `libc` fields and crashed on the install.
+      Python: `requirements.txt` and `mcp_server/requirements.txt` are
+      now generated from `.in` files by `uv pip compile` for Python
+      3.12 on Linux, every transitive package at an exact version.
+      `pip-audit` clean on both, before and after.
+      **Found while pinning:** `mcp_server/requirements.txt` never
+      listed `service_identity`, which `ingest/_pytds_tls_compat.py`
+      imports and `server.py` reaches via `ingest.cloud`. A container
+      built from the old file fails at import with
+      `ModuleNotFoundError` (reproduced in a clean venv). Added it with
+      the same floor as the root file; the server now imports. Whether
+      the running revision predates ADR-013 was not checked.
+      Verified: `npm ci`, lint, 23 vitest tests, strict typecheck and
+      build, no tracked files dirtied; 190 pytest tests against the
+      pinned set; Function App imports with 16 functions registered,
+      matching the 16 decorators in source. **Not verified:** the
+      browser smoke test (no browser could be installed where this was
+      done), and nothing is deployed yet.
 - [x] 2026-08-18 — **Public demo shipped: https://demo.mr-race.com.**
       A static build of the same app (ADR-012), reading generated
       fixtures instead of the API, on its own Static Web App and

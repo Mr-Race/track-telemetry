@@ -1,0 +1,20 @@
+azure-functions
+azure-identity
+azure-storage-blob
+python-tds
+PyJWT[crypto]
+# pytds's TLS hostname check used to call X509.get_extension(), removed
+# in pyOpenSSL 26.2 - ingest/_pytds_tls_compat.py monkeypatches that
+# check to use `cryptography` directly instead, so pyOpenSSL/cryptography
+# are free to float and pick up the GHSA-537c-gmf6-5ccf fix
+# (cryptography>=48.0.1). See docs/specs/security-review.md finding #3
+# for the live-incident this pin previously caused.
+pyOpenSSL>=26.2
+cryptography>=48.0.1
+certifi
+
+# RFC 6125 certificate hostname verification, used by
+# ingest/_pytds_tls_compat.py in place of a hand-rolled matcher.
+# Audited, and the implementation the pyOpenSSL ecosystem standardised
+# on - see ADR-013 for why this is not something to write ourselves.
+service_identity>=24.2.0
