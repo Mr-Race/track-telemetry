@@ -1,9 +1,15 @@
 # Runbook
 
-Deploys are hand-run on purpose while there is one operator. Every
-command here has actually been run; none is aspirational.
+Every command here has actually been run; none is aspirational.
 
 ## Deploy
+
+Once its setup is done, merges to `main` deploy themselves after CI:
+see [Deploy automation](deploy-automation.md). The workflow runs the
+same commands as below and then the checks in "Verify a deploy", so
+these stay the manual fallback and the reference for what it does. Run
+them by hand when the workflow is not set up, when it stops on a new
+migration and you would rather not dispatch it, or for the demo site.
 
 ### Function App (ingest + API)
 
@@ -27,7 +33,10 @@ npx @azure/static-web-apps-cli deploy ./dist \
 
 ### MCP server (Container Apps)
 
-See [MCP server setup](../mcp_server.md).
+See [MCP server setup](../mcp_server.md). The workflow builds the image
+from the tested commit and pushes it as `track-telemetry-mcp:<sha>` to
+the registry the app already pulls from, then `az containerapp update
+--image`, rather than `az containerapp up --source .`.
 
 ## Migrations
 
@@ -57,6 +66,18 @@ python sql/migrate.py --apply   # run the pending ones
 ## Verify a deploy
 
 Not "did it deploy" — **did the thing that is running change**.
+
+`scripts/verify_deploy.py` is these checks as code, and the deploy
+workflow runs it. By hand:
+
+```bash
+python scripts/verify_deploy.py api --base https://func-track-telemetry-ingest.azurewebsites.net/api
+python scripts/verify_deploy.py mcp --base https://mcp.mr-race.com
+python scripts/verify_deploy.py dashboard --url https://www.mr-race.com \
+  --commit "$(git rev-parse --short HEAD)" --version "$(cat VERSION)"
+```
+
+The underlying greps, for when the script itself is in doubt:
 
 ```bash
 # The dashboard footer carries the version and the short commit.

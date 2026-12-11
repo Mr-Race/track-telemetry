@@ -56,6 +56,7 @@ nav:
       - Schema and data dictionary: technical/schema.md
       - API reference: technical/api.md
       - Runbook: technical/runbook.md
+      - Deploy automation: technical/deploy-automation.md
       - Decision log: technical/decisions.md
   - Reviews:
       - Engineering review: specs/engineering-review.md

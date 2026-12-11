@@ -1,0 +1,354 @@
+# Deploys production after CI passes on main, then proves what is running.
+#
+# Issue #28 / engineering review #22: the deploy commands were hand-run
+# and the checks that matter afterwards lived in the backlog's Done log.
+# This runs the same commands as docs/technical/runbook.md and then the
+# checks, so the knowledge lives in code. Setup it needs, once, by hand:
+# docs/technical/deploy-automation.md.
+#
+# What it deliberately does not do:
+# - tag or release. Tagging stays a decision (docs/RELEASING.md).
+# - run migrations, or check drift. The database is behind an IP
+#   allowlist and this repo is public. A commit range that adds a
+#   migration stops here until someone says it is applied.
+#
+# Azure access is GitHub OIDC to a user-assigned managed identity with a
+# federated credential. There is no Azure credential in this repository:
+# the three AZURE_* environment secrets are identifiers, kept as secrets
+# only so they are masked in this public repo's logs.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      components:
+        description: What to deploy
+        type: choice
+        options: [changed, all, function, dashboard, mcp]
+        default: changed
+      migrations_applied:
+        description: Any new sql/ migrations in this range are applied
+        type: boolean
+        default: false
+
+# Nothing by default; each job asks for exactly what it uses.
+permissions: {}
+
+# One deploy at a time, and never cancel one half way.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  RESOURCE_GROUP: Track-telemetry
+  FUNCTION_APP: func-track-telemetry-ingest
+  STATIC_WEB_APP: swa-track-telemetry-dashboard
+  CONTAINER_APP: ca-track-telemetry-mcp
+  API_BASE: https://func-track-telemetry-ingest.azurewebsites.net/api
+  MCP_BASE: https://mcp.mr-race.com
+  DASHBOARD_URL: https://www.mr-race.com
+  # The commit CI tested. On workflow_run, github.sha is whatever main
+  # is now, not the commit that passed.
+  DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  plan:
+    name: Plan
+    # A workflow_run "branches: [main]" filter matches a fork PR whose
+    # branch is also called main, so check where the run came from too.
+    if: >-
+      (github.event_name == 'workflow_dispatch'
+        && github.ref == 'refs/heads/main')
+      || (github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.event == 'push'
+        && github.event.workflow_run.head_branch == 'main'
+        && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read       # did CI pass on this commit (manual runs)
+      deployments: read   # where the last verified deploy was
+    outputs:
+      function: ${{ steps.plan.outputs.function }}
+      dashboard: ${{ steps.plan.outputs.dashboard }}
+      mcp: ${{ steps.plan.outputs.mcp }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          fetch-depth: 0   # the diff since the last verified deploy
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Plan the deploy
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPONENTS: ${{ inputs.components || 'changed' }}
+          MIGRATIONS_APPLIED: ${{ inputs.migrations_applied && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+
+          # A manual run gets no CI gate from the trigger, so ask.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$DEPLOY_SHA&status=success&per_page=1" --jq '.total_count')
+          if [ "$passed" -eq 0 ]; then
+            echo "::error::CI has not passed on $DEPLOY_SHA. Nothing deployed."
+            exit 1
+          fi
+
+          # A newer commit's own run will deploy this one's changes too.
+          if [ "$(git rev-parse origin/main)" != "$DEPLOY_SHA" ]; then
+            echo "::notice::main has moved past $DEPLOY_SHA; its own run will deploy."
+            printf 'function=false\ndashboard=false\nmcp=false\nany=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Last commit that deployed AND verified. Newer successes mark
+          # older ones inactive, so the first success found is the latest.
+          base=""
+          for d in $(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=production-verified&per_page=30" --jq '.[] | "\(.id),\(.sha)"'); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/deployments/${d%,*}/statuses?per_page=1" --jq '.[0].state // ""')
+            if [ "$state" = success ]; then base=${d#*,}; break; fi
+          done
+
+          args=(--components "$COMPONENTS")
+          [ "$MIGRATIONS_APPLIED" = true ] && args+=(--migrations-applied)
+          if [ -n "$base" ] && git merge-base --is-ancestor "$base" "$DEPLOY_SHA"; then
+            echo "Changes since the last verified deploy ($base):"
+            git diff --name-only "$base" "$DEPLOY_SHA" | tee "$RUNNER_TEMP/changed.txt"
+            args+=(--changed-files "$RUNNER_TEMP/changed.txt")
+          else
+            echo "No verified deploy to compare with; planning everything."
+          fi
+          python scripts/verify_deploy.py plan "${args[@]}"
+
+  function:
+    name: Function App
+    needs: plan
+    if: needs.plan.outputs.function == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write   # OIDC token for azure/login
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Install Azure Functions Core Tools
+        # Pinned: the same `func publish` the runbook uses, not a
+        # different deploy path that has never been run against this app.
+        run: npm install --global azure-functions-core-tools@4.17.0 --unsafe-perm true
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Publish
+        # Remote build on Azure, as by hand. Ships the whole app.
+        run: func azure functionapp publish "$FUNCTION_APP" --python
+
+      - name: Every function registered
+        # The pyOpenSSL lesson: a bad dependency can deploy "successfully"
+        # and silently register zero functions. Compare against source.
+        run: |
+          set -euo pipefail
+          expected=$(python scripts/verify_deploy.py routes --count)
+          for _ in $(seq 1 18); do
+            actual=$(az functionapp function list -n "$FUNCTION_APP" -g "$RESOURCE_GROUP" --query 'length(@)' -o tsv)
+            echo "registered: $actual of $expected"
+            [ "$actual" = "$expected" ] && exit 0
+            sleep 10
+          done
+          echo "::error::$actual functions registered, source defines $expected"
+          exit 1
+
+  mcp:
+    name: MCP server
+    needs: plan
+    if: needs.plan.outputs.mcp == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push the image
+        id: image
+        # Built here from the tested commit and pushed to the registry the
+        # Container App already pulls from, tagged with the commit, so the
+        # running revision names exactly what it is.
+        run: |
+          set -euo pipefail
+          server=$(az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --query 'properties.configuration.registries[0].server' -o tsv)
+          case "$server" in
+            *.azurecr.io) ;;
+            *) echo "::error::Container App pulls from '$server', not an Azure Container Registry. See docs/technical/deploy-automation.md."; exit 1 ;;
+          esac
+          az acr login --name "${server%%.*}"
+          image="$server/track-telemetry-mcp:$DEPLOY_SHA"
+          docker build --pull -t "$image" .
+          docker push "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Roll out
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: az containerapp update -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --image "$IMAGE" -o none
+
+      - name: New revision healthy and serving
+        # Issue #1's lesson: in single-revision mode a crash-looping new
+        # revision is invisible, because traffic stays on the old one.
+        # "Congrats" is not verification; the platform's own view is.
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          set -euo pipefail
+          app() { az containerapp show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --query "$1" -o tsv; }
+          rev() { az containerapp revision show -n "$CONTAINER_APP" -g "$RESOURCE_GROUP" --revision "$latest" --query "$1" -o tsv; }
+          for _ in $(seq 1 36); do
+            latest=$(app properties.latestRevisionName)
+            ready=$(app properties.latestReadyRevisionName)
+            health=$(rev properties.healthState)
+            running=$(rev properties.runningState)
+            image=$(rev 'properties.template.containers[0].image')
+            echo "revision $latest: health=$health running=$running ready=$ready"
+            if [ "$image" != "$IMAGE" ]; then
+              echo "::error::latest revision runs $image, expected $IMAGE"; exit 1
+            fi
+            case "$running" in Failed|Degraded)
+              echo "::error::revision $latest is $running"; exit 1 ;;
+            esac
+            if [ "$health" = Healthy ] && [ "$ready" = "$latest" ]; then exit 0; fi
+            sleep 10
+          done
+          echo "::error::revision $latest did not become healthy and ready"
+          exit 1
+
+  dashboard:
+    name: Dashboard
+    needs: [plan, function]
+    # After the Function App, never before: the dashboard is Free-tier SWA
+    # with no linked backend, so a new UI must not reach an old API.
+    if: >-
+      always()
+      && needs.plan.result == 'success'
+      && needs.plan.outputs.dashboard == 'true'
+      && (needs.function.result == 'success' || needs.function.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      commit: ${{ steps.build.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Build
+        id: build
+        working-directory: dashboard
+        # vite.config.ts stamps `git rev-parse --short HEAD` into the
+        # footer; record the same value for the verify job.
+        run: |
+          npm ci
+          npm run build
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy
+        working-directory: dashboard
+        # Static Web Apps only accepts a deployment token. It is fetched
+        # for this run with the OIDC login and masked, never stored.
+        run: |
+          set -euo pipefail
+          token=$(az staticwebapp secrets list -n "$STATIC_WEB_APP" -g "$RESOURCE_GROUP" --query 'properties.apiKey' -o tsv)
+          echo "::add-mask::$token"
+          SWA_CLI_DEPLOYMENT_TOKEN="$token" npx --yes @azure/static-web-apps-cli@2.1.0 deploy ./dist --env production
+
+  verify:
+    name: Verify production
+    needs: [plan, function, mcp, dashboard]
+    if: >-
+      always()
+      && needs.plan.result == 'success'
+      && needs.plan.outputs.any == 'true'
+      && !contains(needs.*.result, 'failure')
+      && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    # Only a run that gets this far records a deployment here, and the
+    # plan job diffs against the last one. A failed deploy therefore
+    # leaves its changes in the next run's plan.
+    environment:
+      name: production-verified
+      url: ${{ env.DASHBOARD_URL }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Enumerated, not spot-checked (WAY-OF-WORKING §5). Run every time,
+      # whatever deployed: an open route is never acceptable.
+      - name: Every API route refuses an anonymous call
+        run: python scripts/verify_deploy.py api --base "$API_BASE"
+
+      - name: MCP refuses an anonymous call
+        run: python scripts/verify_deploy.py mcp --base "$MCP_BASE"
+
+      - name: Live footer is this build
+        if: needs.dashboard.result == 'success'
+        env:
+          COMMIT: ${{ needs.dashboard.outputs.commit }}
+        run: python scripts/verify_deploy.py dashboard --url "$DASHBOARD_URL" --commit "$COMMIT" --version "$(cat VERSION)"
