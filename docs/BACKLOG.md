@@ -108,7 +108,13 @@ of that check passed against an error page and proved nothing.
   cover: the migration *drift* check needs live DB access behind an IP
   allowlist and stays a manual pre-deploy step, and nothing verifies
   production after a deploy — the PR template carries that checklist
-  but a checklist is not a gate.
+  but a checklist is not a gate. **The second half is drafted
+  2026-12-11** (#28): `.github/workflows/deploy.yml` deploys on green
+  CI and runs the checks (function count, revision health, every route
+  401s, footer commit). Not live until the one-time Azure and GitHub
+  setup in `docs/technical/deploy-automation.md` is done and a first
+  run verifies. Drift stays manual; the workflow stops on a new
+  migration instead.
 - ~~Secret scanning / push protection unverified~~ — **all confirmed
   enabled 2026-08-11** (secret scanning, push protection, CodeQL code
   scanning, Dependabot). The framework's setup checklist is satisfied.
@@ -379,6 +385,13 @@ blocks 1.0.
       is driven on that configuration
 - [ ] Optional Confluence Cloud mirror of the docs (see v1.0 docs
       baseline — only if an audience warrants it)
+- [ ] **Deploy on merge to main** (#28, engineering review #22) —
+      workflow and checks drafted 2026-12-11, see
+      `docs/technical/deploy-automation.md`. Open until the setup is
+      done and the first run (components `all`) verifies against
+      production. GitHub OIDC to a managed identity, rights per
+      resource, no stored Azure credential. Tagging stays separate
+      (`docs/RELEASING.md`).
 
 ## v2.0 — replay + multi-user platform
 Theme: the platform learns to replay and share driving. Breaking /

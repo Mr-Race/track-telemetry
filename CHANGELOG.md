@@ -15,6 +15,15 @@ what broke and why. This file is the summary a reader wants first.
 
 ## [Unreleased]
 
+### Added
+- A Deploy workflow that ships the Function App, MCP server and
+  dashboard after CI passes on `main`, deploys only what changed, stops
+  on unapplied migrations, and verifies production afterwards: every API
+  route and `/mcp` refuse anonymous calls, the MCP revision is healthy
+  and serving, and the live footer shows the deployed commit. Uses
+  GitHub OIDC, no stored Azure credential. Needs a one-time setup
+  (`docs/technical/deploy-automation.md`) before it runs
+
 ### Security
 - Dashboard dependencies updated to clear current advisories:
   `react-router-dom` 7.18.7, `vite` 8.4.2, `vitest` 4.1.12. `npm audit`

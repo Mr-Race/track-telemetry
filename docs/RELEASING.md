@@ -1,10 +1,10 @@
 # Releasing
 
 A release is a git tag, a GitHub Release, a `CHANGELOG.md` entry, and a
-version visible in the running app. Nothing is automated on purpose —
-deploys are hand-run (see the deploy-automation item in
-`docs/BACKLOG.md`), so the release steps stay explicit rather than
-implied.
+version visible in the running app. Tagging is not automated on purpose:
+it is a decision. Deploys are a separate matter. Once
+[deploy automation](technical/deploy-automation.md) is set up, every
+green merge to `main` deploys itself, tagged or not.
 
 ## Where the version lives
 
@@ -120,5 +120,12 @@ after it are not.
 ## What a release does not mean
 
 Tagging does not deploy anything, and deploying does not tag anything.
-They are separate on purpose while deploys are manual — conflating them
-would mean either untested tags or untagged production builds.
+They stay separate with deploys automated: merges to `main` go live
+untagged, which is normal, and a tag marks a build you have judged
+worth naming. Conflating them would mean either untested tags or a tag
+on every merge.
+
+With deploy automation on, `cut_release.py`'s own dashboard deploy is
+redundant: its version commit reaches `main`, CI passes, and the Deploy
+workflow ships and verifies the same build. Both deploying is harmless;
+its verify step still checks the tagged version is live.
