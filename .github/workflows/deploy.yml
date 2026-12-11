@@ -51,9 +51,10 @@ env:
   API_BASE: https://func-track-telemetry-ingest.azurewebsites.net/api
   MCP_BASE: https://mcp.mr-race.com
   DASHBOARD_URL: https://www.mr-race.com
-  # The commit CI tested. On workflow_run, github.sha is whatever main
-  # is now, not the commit that passed.
-  DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  # Always the tip of main this run was started on, never a ref taken
+  # from the triggering event. The plan job only lets a workflow_run
+  # through when the commit CI tested is that same tip.
+  DEPLOY_SHA: ${{ github.sha }}
 
 jobs:
   plan:
@@ -92,23 +93,24 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           COMPONENTS: ${{ inputs.components || 'changed' }}
           MIGRATIONS_APPLIED: ${{ inputs.migrations_applied && 'true' || 'false' }}
         run: |
           set -euo pipefail
+
+          # A newer commit's own run will deploy this one's changes too.
+          if [ "$TESTED_SHA" != "$DEPLOY_SHA" ] || [ "$(git rev-parse origin/main)" != "$DEPLOY_SHA" ]; then
+            echo "::notice::main has moved past $TESTED_SHA; the newer commit's run will deploy."
+            printf 'function=false\ndashboard=false\nmcp=false\nany=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # A manual run gets no CI gate from the trigger, so ask.
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$DEPLOY_SHA&status=success&per_page=1" --jq '.total_count')
           if [ "$passed" -eq 0 ]; then
             echo "::error::CI has not passed on $DEPLOY_SHA. Nothing deployed."
             exit 1
-          fi
-
-          # A newer commit's own run will deploy this one's changes too.
-          if [ "$(git rev-parse origin/main)" != "$DEPLOY_SHA" ]; then
-            echo "::notice::main has moved past $DEPLOY_SHA; its own run will deploy."
-            printf 'function=false\ndashboard=false\nmcp=false\nany=false\n' >> "$GITHUB_OUTPUT"
-            exit 0
           fi
 
           # Last commit that deployed AND verified. Newer successes mark
